@@ -102,6 +102,20 @@ function App() {
   const keys = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
   const modes = ['m', 'maj', 'min', 'dim', 'aug'];
 
+  // Apply edits from PianoRoll without changing generation logic
+  const handlePianoRollChange = (section, updated) => {
+    if (section === 'chords') {
+      setChords(updated);
+      setCurrentProgression(prev => ({ ...(prev||{}), chords: updated }));
+    } else if (section === 'bass') {
+      setBass(updated);
+      setCurrentProgression(prev => ({ ...(prev||{}), bass: updated }));
+    } else if (section === 'melody') {
+      setMelody(updated);
+      setCurrentProgression(prev => ({ ...(prev||{}), melody: updated }));
+    }
+  };
+
   const handleRandomize = () => {
     const randomGenre = genres[Math.floor(Math.random() * genres.length)];
     const randomKey = keys[Math.floor(Math.random() * keys.length)];
@@ -1410,6 +1424,8 @@ function App() {
                   melody={melody}
                   bpm={bpm}
                   isPlaying={isPlaying}
+                  editable={true}
+                  onChange={handlePianoRollChange}
                 />
               </div>
             </div>
