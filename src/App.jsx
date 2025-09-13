@@ -6,6 +6,7 @@ import * as Tone from 'tone';
 import MidiExporter from './utils/MidiExporter';
 import MidiParser from './utils/MidiParser';
 import GoogleDriveStorage from './services/GoogleDriveStorage';
+import PianoRoll from './components/PianoRoll';
 import LocalDB from './services/LocalDB';
 
 // Admin check - replace with your actual admin logic
@@ -1402,7 +1403,14 @@ function App() {
 
               {/* Piano Roll Content */}
               <div className="p-6">
-                {renderPianoRoll()}
+                <PianoRoll 
+                  section={selectedSection}
+                  chords={chords}
+                  bass={bass}
+                  melody={melody}
+                  bpm={bpm}
+                  isPlaying={isPlaying}
+                />
               </div>
             </div>
 
