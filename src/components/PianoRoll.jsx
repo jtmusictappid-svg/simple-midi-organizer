@@ -1,10 +1,11 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useState } from 'react';
 
 // Lightweight read-only piano roll with timeline/playhead
 export default function PianoRoll({ section = 'chords', chords = [], bass = [], melody = [], bpm = 120, isPlaying = false, editable = true, onChange }) {
   const canvasRef = useRef(null);
   const rafRef = useRef(null);
   const stateRef = useRef({ width: 0, height: 0, data: [], rects: [], dragging: null });
+  const [zoom, setZoom] = useState(1);
 
   const noteToMidi = (note) => {
     const noteMap = { C:0,'C#':1,Db:1, D:2,'D#':3,Eb:3, E:4, F:5,'F#':6,Gb:6, G:7,'G#':8,Ab:8, A:9,'A#':10,Bb:10, B:11 };
@@ -29,6 +30,13 @@ export default function PianoRoll({ section = 'chords', chords = [], bass = [], 
     return src.map((n, i) => ({ idx: i, midi: noteToMidi(n.note||'C4'), start: n.start||0, duration: n.duration||0.5, velocity: (n.velocity||80)/127 }));
   };
 
+  const midiToName = (midi) => {
+    const names = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+    const note = names[((midi % 12) + 12) % 12];
+    const octave = Math.floor(midi/12) - 1;
+    return `${note}${octave}`;
+  };
+
   useEffect(() => {
     const canvas = canvasRef.current; if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -38,7 +46,8 @@ export default function PianoRoll({ section = 'chords', chords = [], bass = [], 
     ctx.scale(window.devicePixelRatio||1, window.devicePixelRatio||1);
 
     const data = gatherNotes();
-    const total = data.reduce((m,n)=>Math.max(m, n.start + n.duration), 4);
+    const totalFull = data.reduce((m,n)=>Math.max(m, n.start + n.duration), 4);
+    const total = Math.max(1, totalFull / Math.max(1, zoom));
     const minMidi = Math.min(36, ...data.map(n=>n.midi));
     const maxMidi = Math.max(84, ...data.map(n=>n.midi));
 
@@ -80,7 +89,14 @@ export default function PianoRoll({ section = 'chords', chords = [], bass = [], 
       ctx.fillRect(rect.x + rect.w - 4, rect.y, 4, rect.h);
     });
 
-    stateRef.current = { width, height, data, rects, dragging: null, timeToX, midiToY, xToTime: (x)=> total*((x-20)/(width-40)), total };
+    // y -> midi converter for vertical editing
+    const yToMidi = (y)=>{
+      const range = (maxMidi - minMidi) || 1;
+      const norm = 1 - ((y - 20) / (height - 40));
+      const val = minMidi + norm * range;
+      return Math.round(val);
+    };
+    stateRef.current = { width, height, data, rects, dragging: null, timeToX, midiToY, yToMidi, xToTime: (x)=> total*((x-20)/(width-40)), total };
 
     // playhead animation
     const spb = 60/Math.max(1,bpm);
@@ -101,7 +117,7 @@ export default function PianoRoll({ section = 'chords', chords = [], bass = [], 
 
     if (isPlaying) rafRef.current = requestAnimationFrame(drawPlayhead);
     return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); };
-  }, [section, chords, bass, melody, bpm, isPlaying]);
+  }, [section, chords, bass, melody, bpm, isPlaying, zoom]);
 
   // Editing: drag/resize horizontally (snap to 1/16th); commit via onChange
   useEffect(() => {
@@ -122,14 +138,17 @@ export default function PianoRoll({ section = 'chords', chords = [], bass = [], 
       const hit = st.rects.find(r => p.x>=r.x && p.x<=r.x+r.w && p.y>=r.y && p.y<=r.y+r.h);
       if (!hit) return;
       const mode = (p.x > hit.x + hit.w - 6) ? 'resize' : 'drag';
-      st.dragging = { hit, mode, startX: p.x, startTime: hit.meta.start, startDur: hit.meta.duration };
+      st.dragging = { hit, mode, startX: p.x, startY: p.y, startTime: hit.meta.start, startDur: hit.meta.duration, startMidi: hit.meta.midi, lastY: p.y };
     };
     const onMove = (e)=>{
       const st = stateRef.current; if (!st.dragging) return;
       const p = getPos(e);
+      st.dragging.lastY = p.y;
       const dt = st.xToTime(p.x) - st.xToTime(st.dragging.startX);
       if (st.dragging.mode === 'drag') {
         st.dragging.hit.meta.start = snap(Math.max(0, st.dragging.startTime + dt));
+        // for bass/melody we don't update midi live (commit on mouseup),
+        // but we record lastY to compute transpose; chords transpose whole group on commit
       } else {
         st.dragging.hit.meta.duration = Math.max(0.05, snap(st.dragging.startDur + dt));
       }
@@ -141,15 +160,18 @@ export default function PianoRoll({ section = 'chords', chords = [], bass = [], 
     };
     const onUp = ()=>{
       const st = stateRef.current; if (!st.dragging) return;
-      const changed = st.dragging.hit.meta; st.dragging = null;
+      const info = st.dragging; st.dragging = null;
       if (typeof onChange !== 'function') return;
       // Build updated arrays per section
       if (section === 'chords') {
+        // transpose whole chord by semitone delta if vertical drag occurred
+        const delta = st.yToMidi && info ? (st.yToMidi(info.lastY) - (info.startMidi ?? st.yToMidi(info.startY))) : 0;
         const updated = (chords||[]).map((ch, i) => {
-          // find any rect meta with chordIndex i to get new start/duration
-          const rectMeta = st.data.find(n => n.chordIndex === i);
-          if (!rectMeta) return ch;
-          return { ...ch, start: rectMeta.start, duration: rectMeta.duration };
+          const metas = st.data.filter(n => n.chordIndex === i);
+          if (!metas.length) return ch;
+          const first = metas[0];
+          const newNotes = (ch.notes||[]).map(nn => midiToName(noteToMidi(nn) + (i === (info?.hit?.meta?.chordIndex ?? -1) ? delta : 0)));
+          return { ...ch, start: first.start, duration: first.duration, notes: newNotes };
         });
         onChange('chords', updated);
       } else {
@@ -157,7 +179,9 @@ export default function PianoRoll({ section = 'chords', chords = [], bass = [], 
         const updated = src.map((n, i) => {
           const meta = st.data.find(d => d.idx === i);
           if (!meta) return n;
-          return { ...n, start: meta.start, duration: meta.duration };
+          // apply vertical transpose from drag
+          const baseMidi = info && i === (info.hit?.meta?.idx ?? -999) ? st.yToMidi(info.lastY) : meta.midi;
+          return { ...n, start: meta.start, duration: meta.duration, note: midiToName(baseMidi) };
         });
         onChange(section, updated);
       }
@@ -173,8 +197,15 @@ export default function PianoRoll({ section = 'chords', chords = [], bass = [], 
   }, [editable, section, chords, bass, melody, bpm, onChange]);
 
   return (
-    <div className="w-full h-60 bg-black/60 rounded-xl overflow-hidden border border-white/10">
-      <canvas ref={canvasRef} className="w-full h-full" />
+    <div className="w-full bg-black/60 rounded-xl overflow-hidden border border-white/10">
+      <div className="h-60">
+        <canvas ref={canvasRef} className="w-full h-full" />
+      </div>
+      <div className="flex items-center gap-2 px-3 py-2 bg-black/40 border-t border-white/10">
+        <span className="text-xs text-gray-300">Zoom</span>
+        <input type="range" min={1} max={4} step={0.5} value={zoom} onChange={(e)=>setZoom(parseFloat(e.target.value))} className="w-40" />
+        <span className="text-xs text-gray-400">{zoom.toFixed(1)}x</span>
+      </div>
     </div>
   );
 }
