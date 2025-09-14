@@ -37,6 +37,11 @@ export default function PianoRoll({ section = 'chords', chords = [], bass = [], 
     return `${note}${octave}`;
   };
 
+  const triadFromMidi = (midi) => {
+    // simple major triad for visualization/editing
+    return [midi, midi + 4, midi + 7].map(midiToName);
+  };
+
   useEffect(() => {
     const canvas = canvasRef.current; if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -136,7 +141,31 @@ export default function PianoRoll({ section = 'chords', chords = [], bass = [], 
       const st = stateRef.current; const p = getPos(e);
       // pick rect
       const hit = st.rects.find(r => p.x>=r.x && p.x<=r.x+r.w && p.y>=r.y && p.y<=r.y+r.h);
-      if (!hit) return;
+      const clickTime = snap(Math.max(0, st.xToTime(p.x)));
+      const clickMidi = st.yToMidi ? st.yToMidi(p.y) : 60;
+      // If not on a note, left-click adds a note/chord at cursor
+      if (!hit) {
+        if (e.button === 0 && typeof onChange === 'function') {
+          if (section === 'chords') {
+            const newChord = {
+              id: Date.now().toString(),
+              name: midiToName(clickMidi).replace(/\d+$/, ''),
+              notes: triadFromMidi(clickMidi),
+              start: clickTime,
+              duration: 1.0,
+              velocity: 80
+            };
+            const updated = [...(chords||[]), newChord].sort((a,b)=> (a.start||0) - (b.start||0));
+            onChange('chords', updated);
+          } else {
+            const newNote = { note: midiToName(clickMidi), start: clickTime, duration: 0.5, velocity: 90 };
+            const src = section==='bass' ? (bass||[]) : (melody||[]);
+            const updated = [...src, newNote].sort((a,b)=> (a.start||0) - (b.start||0));
+            onChange(section, updated);
+          }
+        }
+        return;
+      }
       const mode = (p.x > hit.x + hit.w - 6) ? 'resize' : 'drag';
       st.dragging = { hit, mode, startX: p.x, startY: p.y, startTime: hit.meta.start, startDur: hit.meta.duration, startMidi: hit.meta.midi, lastY: p.y };
     };
@@ -186,13 +215,33 @@ export default function PianoRoll({ section = 'chords', chords = [], bass = [], 
         onChange(section, updated);
       }
     };
+    const onContext = (e)=>{
+      if (!editable) return;
+      e.preventDefault();
+      const st = stateRef.current; const p = getPos(e);
+      const hit = st.rects.find(r => p.x>=r.x && p.x<=r.x+r.w && p.y>=r.y && p.y<=r.y+r.h);
+      if (!hit || typeof onChange !== 'function') return false;
+      if (section === 'chords') {
+        const idx = hit.meta.chordIndex;
+        const updated = (chords||[]).filter((_, i) => i !== idx);
+        onChange('chords', updated);
+      } else {
+        const src = section==='bass' ? (bass||[]) : (melody||[]);
+        const idx = hit.meta.idx;
+        const updated = src.filter((_, i) => i !== idx);
+        onChange(section, updated);
+      }
+      return false;
+    };
     canvas.addEventListener('mousedown', onDown);
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    canvas.addEventListener('contextmenu', onContext);
     return () => {
       canvas.removeEventListener('mousedown', onDown);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      canvas.removeEventListener('contextmenu', onContext);
     };
   }, [editable, section, chords, bass, melody, bpm, onChange]);
 
